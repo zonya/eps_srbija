@@ -1,5 +1,6 @@
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 
 DOMAIN = "eps_srbija"
 
@@ -7,8 +8,8 @@ DOMAIN = "eps_srbija"
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([
-        EPSSensorRacun(coordinator),
-        EPSSensorPotrosnja(coordinator),
+        EPSSensorRacun(coordinator, entry),
+        EPSSensorPotrosnja(coordinator, entry),
     ])
 
 
@@ -29,6 +30,15 @@ class EPSSensorRacun(CoordinatorEntity, SensorEntity):
     _attr_unique_id = "eps_srbija_sensor"  # zadržano radi kompatibilnosti
     _attr_icon = "mdi:currency-rsd"
     _attr_native_unit_of_measurement = "RSD"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        if not entry.data.get("legacy_entity_ids"):
+            self._attr_unique_id = f"{self._attr_unique_id}_{entry.unique_id}"
+            self._attr_name = f"{self._attr_name} {entry.data['meter_name']}"
+            contract_number = entry.data.get("commercialContractsNumber")
+            if contract_number:
+                self.entity_id = f"sensor.eps_srbija_{slugify(str(contract_number))}_racun"
 
     @property
     def state(self):
@@ -56,6 +66,15 @@ class EPSSensorPotrosnja(CoordinatorEntity, SensorEntity):
     _attr_unique_id = "eps_srbija_potrosnja_kwh"
     _attr_icon = "mdi:lightning-bolt"
     _attr_native_unit_of_measurement = "kWh"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        if not entry.data.get("legacy_entity_ids"):
+            self._attr_unique_id = f"{self._attr_unique_id}_{entry.unique_id}"
+            self._attr_name = f"{self._attr_name} {entry.data['meter_name']}"
+            contract_number = entry.data.get("commercialContractsNumber")
+            if contract_number:
+                self.entity_id = f"sensor.eps_srbija_{slugify(str(contract_number))}_potrosnja"
 
     @property
     def state(self):

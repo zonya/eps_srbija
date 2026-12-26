@@ -2,12 +2,71 @@ import requests
 
 BASE_URL = "https://apiportal.eps.rs/api"
 
-def validate_login(email, password):
-    res = requests.post(f"{BASE_URL}/account/authenticate",
-                        json={"username": email, "password": password, "deviceTypeId": 1})
-    return res.status_code == 200
+def get_meters(email, password):
+    with requests.Session() as session:
+        login_res = session.post(f"{BASE_URL}/account/authenticate",
+                                 json={"username": email, "password": password, "deviceTypeId": 1})
+        if login_res.status_code != 200:
+            return None
 
-def get_eps_full_data(email, password):
+        token = (login_res.json().get("token") or {}).get("accessToken")
+        if not token:
+            return None
+        session.headers.update({
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "Content-Type": "application/json"
+        })
+
+        contracts = _search(session, "contracts/commercial-contracts/search",
+                            {"sortColumnName": "id", "sortColumnDirection": "DESC"})
+        contracts_res = session.get(f"{BASE_URL}/contracts/commercial-contracts")
+        contract_details = {
+            str(contract["id"]): contract
+            for contract in contracts_res.json()
+        } if contracts_res.status_code == 200 else {}
+        meters = {}
+        for contract in contracts:
+            c_id = contract["id"]
+            details = contract_details.get(str(c_id), {})
+            contract_number = details.get("commercialContractsNumber") or contract.get("commercialContractsNumber")
+            customer_name = details.get("customerName") or contract.get("customerName")
+            address = details.get("address") or contract.get("address")
+            points = _search(session, "metering/points-of-deliveries/search",
+                             {"commercialContractId": c_id})
+            for point in points:
+                d_id = point["id"]
+                point_number = point.get("pointOfDeliveryNumber") or d_id
+                point_name = point.get("text")
+                if not point_name and point.get("pointOfDeliveryName"):
+                    point_name = f"{point_number} - {point['pointOfDeliveryName']}"
+                meter_contract_number = contract_number or point.get("commercialContractsNumber")
+                meter_customer_name = customer_name or point.get("customerName")
+                meter_address = address or point.get("address") or point.get("pointOfDeliveryAddress")
+                meter_name = details.get("text") or contract.get("text")
+                if meter_customer_name and meter_address and meter_contract_number:
+                    meter_name = f"{meter_customer_name} - {meter_address} ({meter_contract_number})"
+                if meter_name and len(points) > 1:
+                    meter_name = f"{meter_name} / {point_name or point_number}"
+                meter_name = meter_name or point_name
+                meters[f"{c_id}_{d_id}"] = {
+                    "contract_id": c_id,
+                    "delivery_id": d_id,
+                    "commercialContractsNumber": meter_contract_number,
+                    "customerName": meter_customer_name,
+                    "address": meter_address,
+                    "meter_name": meter_name or f"{contract_number or c_id} / {point_number} (ID {d_id})"
+                }
+        return meters
+
+
+def _search(session, path, filters):
+    response = session.post(f"{BASE_URL}/{path}", json={**filters, "take": 0})
+    response.raise_for_status()
+    return response.json()["data"]
+
+
+def get_eps_full_data(email, password, contract_id, delivery_id):
     with requests.Session() as session:
         # 1. Autentifikacija
         login_res = session.post(f"{BASE_URL}/account/authenticate", 
@@ -15,7 +74,9 @@ def get_eps_full_data(email, password):
         if login_res.status_code != 200: 
             return None
         
-        token = login_res.json().get("token", {}).get("accessToken")
+        token = (login_res.json().get("token") or {}).get("accessToken")
+        if not token:
+            return None
         session.headers.update({
             "Authorization": f"Bearer {token}", 
             "Accept": "application/json", 
@@ -36,14 +97,10 @@ def get_eps_full_data(email, password):
         messages = messages_res.json().get("data", []) if messages_res.status_code == 200 else []
 
         # 5. Priprema parametara za finansije i potrošnju
-        cont_res = session.post(f"{BASE_URL}/contracts/commercial-contracts/search", 
-                                json={"take": 1, "sortColumnName": "id", "sortColumnDirection": "DESC"})
-        c_id = cont_res.json()["data"][0]["id"]
-        
-        pod_res = session.post(f"{BASE_URL}/metering/points-of-deliveries/search", 
-                               json={"take": 1, "commercialContractId": c_id})
-        d_id = pod_res.json()["data"][0]["id"]
+        c_id = contract_id
+        d_id = delivery_id
         params = {"commercialContractId": c_id, "PointOfDeliveryId": d_id}
+        contract = next((c for c in contracts_data if str(c.get("id")) == str(c_id)), {})
 
         # 6. Poslednji račun
         doc_res = session.post(f"{BASE_URL}/finances/financial-documents/search", 
@@ -67,8 +124,8 @@ def get_eps_full_data(email, password):
                 "rok_dospeca": doc_details.get("dueDate", "")[:10] if doc_details.get("dueDate") else ""
             },
             "status_duga": {
-                "balance_amount": contracts_data[0].get("balanceAmount", 0.0) if contracts_data else 0.0, 
-                "commercial_contracts_number": contracts_data[0].get("commercialContractsNumber", "") if contracts_data else ""
+                "balance_amount": contract.get("balanceAmount", 0.0),
+                "commercial_contracts_number": contract.get("commercialContractsNumber", "")
             },
             "opomene": warnings,
             "poruke": messages,
